@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from requests.cookies import cookiejar_from_dict
 
-from . import AuthMethod, AuthMethodInfo, AuthRegistry, device_id
+from . import AuthMethod, AuthMethodInfo, AuthRegistry, new_device_id
 from .exceptions import (
     InvalidAuthError,
     MfaFailedError,
@@ -222,16 +222,22 @@ class OrlenIDAuth(AuthMethod):
         password: str,
         session_data: dict[str, Any] | None = None,
         mfa_enabled: bool = True,
+        device_id: str | None = None,
     ) -> None:
         self.username = username
         self.password = password
-        self._device_id = device_id(username)
+        # A stored session wins: it carries the device Orlen has already seen
+        # and trusted. Otherwise use the id persisted with the config entry,
+        # or a fresh random one (never derived from the username).
+        self._device_id = device_id or new_device_id()
         self._session = requests.Session()
         self._session.headers.update(browser_headers)
         self._cached_token: str = ""
         self._mfa_enabled = mfa_enabled
         if session_data:
-            self._device_id = session_data.get("device_id", self._device_id)
+            stored_device_id = session_data.get("device_id")
+            if stored_device_id:
+                self._device_id = stored_device_id
             cookies = session_data.get("cookies", [])
             if isinstance(cookies, dict):
                 cookiejar_from_dict(cookies, self._session.cookies)

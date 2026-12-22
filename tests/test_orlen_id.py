@@ -255,20 +255,24 @@ def _device_cookie(auth) -> str:
     return auth.session.cookies.get(DEVICE_COOKIE)
 
 
-def test_two_logins_for_one_account_present_the_same_device():
-    """Without a stored session, every login used to look like a new device."""
+def test_logins_without_a_stored_session_get_fresh_random_devices():
+    """The device token must not be recomputable from the username, so two
+    installs without a stored session never present the same device. Stability
+    across restarts comes from the stored session, not from derivation.
+    """
     OrlenIDAuth = AuthRegistry.get("orlen_id")
     first = OrlenIDAuth("user@example.pl", "pw")
     second = OrlenIDAuth("user@example.pl", "pw")
 
-    assert _device_cookie(first) == _device_cookie(second)
+    assert _device_cookie(first) != _device_cookie(second)
 
 
-def test_different_accounts_get_different_devices():
+def test_explicit_device_id_is_used():
+    """The id persisted with the config entry is what a fresh login presents."""
     OrlenIDAuth = AuthRegistry.get("orlen_id")
-    assert _device_cookie(OrlenIDAuth("a@example.pl", "pw")) != _device_cookie(
-        OrlenIDAuth("b@example.pl", "pw")
-    )
+    auth = OrlenIDAuth("user@example.pl", "pw", device_id="entry-device-id")
+
+    assert _device_cookie(auth) == "entry-device-id"
 
 
 def test_stored_device_id_still_wins():

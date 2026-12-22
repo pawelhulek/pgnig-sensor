@@ -1,7 +1,7 @@
 """Authentication method abstraction for Orlen EBOK."""
 from __future__ import annotations
 
-import hashlib
+import secrets
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional
@@ -19,6 +19,13 @@ class AuthMethodInfo:
 class AuthMethod(ABC):
     #: Last token handed out by login(); subclasses set this when they fetch one.
     _cached_token: str = ""
+    #: Device token Orlen recognises the install by; subclasses set this.
+    _device_id: str = ""
+
+    @property
+    def device_id(self) -> str:
+        """The device token this install presents to Orlen."""
+        return self._device_id
 
     @property
     def cached_token(self) -> str:
@@ -70,21 +77,18 @@ class AuthRegistry:
         return list(cls._methods.keys())
 
 
-def device_id(username: str) -> str:
-    """Stable per-account device token.
+def new_device_id() -> str:
+    """A fresh random device token, 32 hex characters.
 
     Orlen remembers a device by the `pgnig-ebok-device-token` cookie and only
-    challenges an unrecognised one with an SMS code. This used to return
-    `secrets.token_hex(16)`, ignoring `username`, so every login that started
-    without a stored session looked like a brand new device: Orlen demanded MFA
-    every time, `mfa_enabled` was always recorded as True, and the integration
-    could never restore a session on its own once the SSO session expired.
-
-    Derived from the username so it survives re-authentication, and hashed so
-    the account name is not sent as the token. Same 32-hex-character shape as
-    the value it replaces.
+    challenges an unrecognised one with an SMS code. The token must therefore
+    be unpredictable: deriving it from the username (as an earlier revision
+    did) let anyone who knew the account name recompute the token Orlen uses
+    to recognise a trusted device. Stability across restarts comes from
+    persisting the generated value with the config entry and the exported
+    session, not from deriving it from account data.
     """
-    return hashlib.sha256(f"pgnig-ebok:{username}".encode()).hexdigest()[:32]
+    return secrets.token_hex(16)
 
 
 from .api_login import ApiLoginAuth  # noqa: E402

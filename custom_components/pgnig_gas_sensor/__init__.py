@@ -20,6 +20,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
 
+from .auth import new_device_id
 from .auth.exceptions import AuthError
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
@@ -31,6 +32,7 @@ from .const import (
     ATTR_VALUE,
     AUTH_METHOD_ORLEN_ID,
     CONF_AUTH_METHOD,
+    CONF_DEVICE_ID,
     CONF_ORLEN_SESSION,
     CONF_MFA_ENABLED,
     DEFAULT_AUTH_METHOD,
@@ -90,7 +92,23 @@ async def async_setup_entry(hass, config_entry):
     auth_method = config_entry.data.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD)
     mfa_enabled = config_entry.data.get(CONF_MFA_ENABLED, True)
     session_data = config_entry.data.get(CONF_ORLEN_SESSION)
-    api = PgnigApi(user, password, auth_method, session_data=session_data, mfa_enabled=mfa_enabled)
+    device_id = config_entry.data.get(CONF_DEVICE_ID)
+    if not device_id:
+        # The device token decides whether Orlen trusts this install enough to
+        # skip the SMS challenge, so it must not be recomputable from the
+        # username: generate it once and keep it with the entry.
+        device_id = new_device_id()
+        hass.config_entries.async_update_entry(
+            config_entry, data={**config_entry.data, CONF_DEVICE_ID: device_id}
+        )
+    api = PgnigApi(
+        user,
+        password,
+        auth_method,
+        session_data=session_data,
+        mfa_enabled=mfa_enabled,
+        device_id=device_id,
+    )
     hass.data[DOMAIN][config_entry.entry_id] = await _async_build_runtime_data(
         hass, config_entry, api
     )

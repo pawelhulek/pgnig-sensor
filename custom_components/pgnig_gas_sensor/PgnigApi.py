@@ -37,6 +37,7 @@ class PgnigApi:
         auth_method=DEFAULT_AUTH_METHOD,
         session_data=None,
         mfa_enabled=True,
+        device_id=None,
     ) -> None:
         self.username = username
         self.password = password
@@ -45,10 +46,15 @@ class PgnigApi:
             raise ValueError(f"Unknown auth method: {auth_method}")
         self._auth_method = auth_method
         if auth_method == AUTH_METHOD_ORLEN_ID:
-            self._auth = auth_class(username, password, session_data=session_data, mfa_enabled=mfa_enabled)
+            self._auth = auth_class(username, password, session_data=session_data, mfa_enabled=mfa_enabled, device_id=device_id)
         else:
-            self._auth = auth_class(username, password)
+            self._auth = auth_class(username, password, device_id=device_id)
         self._login_lock = threading.RLock()
+
+    @property
+    def device_id(self) -> str:
+        """The device token Orlen recognises this install by."""
+        return self._auth.device_id
 
     def _api_headers(self, token):
         return {

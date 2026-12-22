@@ -3,7 +3,7 @@ import logging
 
 import requests
 
-from . import AuthMethod, AuthMethodInfo, AuthRegistry, device_id
+from . import AuthMethod, AuthMethodInfo, AuthRegistry, new_device_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,10 +30,12 @@ browser_headers = {
 
 @AuthRegistry.register
 class ApiLoginAuth(AuthMethod):
-    def __init__(self, username, password) -> None:
+    def __init__(self, username, password, device_id=None) -> None:
         self.username = username
         self.password = password
-        self._device_id = device_id(username)
+        # Random and persisted with the config entry - never derived from the
+        # username, or the token Orlen trusts to skip MFA would be recomputable.
+        self._device_id = device_id or new_device_id()
         self._session = requests.Session()
         self._session.headers.update(browser_headers)
         self._session.cookies.set("pgnig-ebok-device-token", self._device_id)
