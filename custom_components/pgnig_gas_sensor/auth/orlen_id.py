@@ -5,7 +5,7 @@ import logging
 import re
 from html import unescape
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 
@@ -282,7 +282,8 @@ class OrlenIDAuth(AuthMethod):
 
     def _fetch_auth_token(self) -> str:
         auth_token_url = (
-            f"{BASE_URL}/auth/get-auth-token-v2?deviceId={self._device_id}&api-version=3.0"
+            f"{BASE_URL}/auth/get-auth-token-v2?deviceId={quote(self._device_id, safe='')}"
+            f"&api-version=3.0"
         )
         res_auth = self._session.get(
             auth_token_url,

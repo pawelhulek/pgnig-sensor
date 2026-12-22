@@ -94,6 +94,23 @@ def test_reading_for_meter_success(api, mock_auth):
     assert readings.meter_readings[0].value == 123
 
 
+def test_reading_for_meter_encodes_the_meter_id(api, mock_auth):
+    """meter_id is concatenated into the query string; it must be percent-encoded
+    so a value containing & or = cannot append extra parameters."""
+    mock_auth.session.get.return_value.json.return_value = {
+        "MeterReadings": [], "Code": 0, "Message": None,
+        "DisplayToEndUser": False, "EndUserMessage": None,
+        "TokenExpireDate": "2026-06-01T00:00:00",
+        "TokenExpireDateUtc": "2026-06-01T00:00:00",
+    }
+
+    api.readingForMeter("123&evil=1")
+
+    requested_url = mock_auth.session.get.call_args[0][0]
+    assert "idPpg=123%26evil%3D1" in requested_url
+    assert "&evil=1" not in requested_url
+
+
 def test_reading_for_meter_raises_on_no_token(api, mock_auth):
     mock_auth.login.return_value = ""
     with pytest.raises(RuntimeError, match="Login failed - no token received"):

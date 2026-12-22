@@ -2,6 +2,7 @@ import logging
 import threading
 from datetime import date
 from typing import Callable
+from urllib.parse import quote
 
 import requests
 
@@ -148,7 +149,11 @@ class PgnigApi:
         return ppg_list_from_dict(resp.json())
 
     def readingForMeter(self, meter_id) -> PpgReadingForMeter:
-        resp = self._get_authenticated(readings_url + meter_id, "Reading")
+        # meter_id comes from the meter list response; encode it so an odd or
+        # compromised value cannot append extra query parameters.
+        resp = self._get_authenticated(
+            readings_url + quote(str(meter_id), safe=""), "Reading"
+        )
         return ppg_reading_for_meter_from_dict(resp.json())
 
     def invoices(self) -> Invoices:
