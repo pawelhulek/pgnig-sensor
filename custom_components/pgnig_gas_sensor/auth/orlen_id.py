@@ -5,7 +5,7 @@ import logging
 import re
 from html import unescape
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.cookies import cookiejar_from_dict
@@ -51,6 +51,23 @@ FORM_URLENCODED_HEADERS = {
 MFA_FIELD_CANDIDATES = ("code", "otp", "totp", "smsCode", "mfa_code", "verificationCode")
 
 LOGIN_FORM_FIELD_NAMES = {"username", "password", "credentialId"}
+
+# Redirect URLs and form actions arrive from HTTP responses. Before they are
+# followed - and above all before credentials are posted to one - the host has
+# to belong to Orlen, or a compromised or misconfigured endpoint could steer
+# the login flow at an attacker's server.
+_TRUSTED_HOST_SUFFIXES = ("orlen.pl", "myorlen.pl")
+
+
+def _is_trusted_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(
+        host == suffix or host.endswith("." + suffix)
+        for suffix in _TRUSTED_HOST_SUFFIXES
+    )
 
 
 def _iter_forms(html: str, base_url: str) -> list[tuple[str, dict[str, str]]]:
@@ -368,6 +385,10 @@ class OrlenIDAuth(AuthMethod):
         auth = self.from_pending(pending)
         post_url = pending["mfa_post_url"]
         field_name = pending["mfa_field_name"]
+        if not _is_trusted_url(post_url):
+            raise InvalidAuthError(
+                "OrlenID MFA form action is not a trusted Orlen URL"
+            )
         otp_code = _normalize_otp_code(code)
         if not otp_code:
             raise MfaFailedError("MFA code is empty")
@@ -453,6 +474,12 @@ class OrlenIDAuth(AuthMethod):
                 resp_init = self._session.post(init_url, json=init_data, timeout=30)
                 if resp_init.ok and "RedirectUrl" in resp_init.json():
                     redirect_url = resp_init.json()["RedirectUrl"]
+                    if not _is_trusted_url(redirect_url):
+                        _LOGGER.warning(
+                            "Silent SSO refresh pointed at an untrusted host; refusing"
+                        )
+                        self._cached_token = ""
+                        return None
                     resp_sso = self._session.get(redirect_url, timeout=30, allow_redirects=True)
                     if f"{BASE_URL}/home" in resp_sso.url:
                         _LOGGER.debug("Silent SSO refresh successful")
@@ -509,6 +536,10 @@ class OrlenIDAuth(AuthMethod):
         redirect_url = response_init.json().get("RedirectUrl")
         if not redirect_url:
             raise RuntimeError("OrlenID init-login response missing RedirectUrl")
+        if not _is_trusted_url(redirect_url):
+            raise RuntimeError(
+                "OrlenID init-login returned an untrusted redirect URL"
+            )
 
         response_page = self._session.get(redirect_url, timeout=30)
         match = re.search(r'action="([^"]+)"', response_page.text)
@@ -521,6 +552,10 @@ class OrlenIDAuth(AuthMethod):
             raise RuntimeError("OrlenID login form not found on SSO page")
 
         post_url = match.group(1).replace("&amp;", "&")
+        if not _is_trusted_url(post_url):
+            raise RuntimeError(
+                "OrlenID login form action is not a trusted Orlen URL"
+            )
         _LOGGER.debug("Posting credentials to %s", post_url)
         final_response = self._session.post(
             post_url,
@@ -548,6 +583,10 @@ class OrlenIDAuth(AuthMethod):
             match = re.search(r'action="([^"]+)"', final_response.text)
             if match:
                 action_url = match.group(1).replace("&amp;", "&")
+                if not _is_trusted_url(action_url):
+                    raise RuntimeError(
+                        "OrlenID 2FA enrollment form action is not a trusted Orlen URL"
+                    )
                 final_response = self._session.post(
                     action_url,
                     data={"CANCEL_2FA": "Pomiń"},

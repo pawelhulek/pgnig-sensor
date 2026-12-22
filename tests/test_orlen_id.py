@@ -60,12 +60,12 @@ def test_login_full_flow_success(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://ebok.myorlen.pl/home"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
             mock_token_resp,
         ]
         token = auth.login(allow_interactive=True)
@@ -78,7 +78,7 @@ def test_login_raises_when_login_form_missing(auth):
         auth, "_try_restore_session_token", return_value=None
     ):
         mock_session.post.return_value = _mock_resp(
-            {"RedirectUrl": "https://oid.example.com/auth"}, status_code=200
+            {"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200
         )
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
@@ -95,12 +95,12 @@ def test_login_raises_invalid_auth_when_not_redirected_to_home(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://oid-ws.orlen.pl/login-actions/authenticate"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
         ]
         with pytest.raises(InvalidAuthError):
             auth.login(allow_interactive=True)
@@ -113,12 +113,12 @@ def test_login_raises_when_auth_token_request_fails(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://ebok.myorlen.pl/home"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
             _mock_resp(status_code=401, text="unauthorized"),
         ]
         with pytest.raises(RuntimeError, match="Auth token"):
@@ -149,6 +149,36 @@ def test_session_data_restores_cookies_not_token():
         token = auth.login(allow_interactive=True)
         assert token == "fresh-token"
         mock_fetch.assert_called_once()
+
+
+def test_login_refuses_untrusted_redirect_url(auth):
+    """A redirect to a host Orlen does not control must never be followed."""
+    with patch.object(auth, "_session") as mock_session, patch.object(
+        auth, "_try_restore_session_token", return_value=None
+    ):
+        mock_session.post.return_value = _mock_resp(
+            {"RedirectUrl": "https://evil.example.com/auth"}, status_code=200
+        )
+        with pytest.raises(RuntimeError, match="untrusted redirect"):
+            auth.login(allow_interactive=True)
+        # Credentials must not be posted anywhere after the refusal.
+        assert mock_session.post.call_count == 1
+
+
+def test_complete_mfa_refuses_untrusted_post_url():
+    cls = AuthRegistry.get("orlen_id")
+    auth = cls("oid_user@test.pl", "oid_pass")
+    pending = {
+        "username": "oid_user@test.pl",
+        "password": "oid_pass",
+        "device_id": "dev",
+        "cookies": [],
+        "mfa_post_url": "https://evil.example.com/auth",
+        "mfa_form_fields": {},
+        "mfa_field_name": "code",
+    }
+    with pytest.raises(InvalidAuthError, match="not a trusted Orlen URL"):
+        auth.complete_mfa(pending, "123456")
 
 
 def test_login_without_interactive_raises_when_session_expired(auth):
@@ -186,7 +216,7 @@ def test_try_restore_session_token_silent_sso_success(auth):
         with patch.object(auth, "_session") as mock_session:
             mock_session.cookies.keys.return_value = ["dummy"]
             
-            init_resp = _mock_resp({"RedirectUrl": "https://sso.redirect"}, status_code=200)
+            init_resp = _mock_resp({"RedirectUrl": "https://sso.orlen.pl/redirect"}, status_code=200)
             sso_resp = _mock_resp(status_code=200)
             sso_resp.url = "https://ebok.myorlen.pl/home"
             
@@ -205,7 +235,7 @@ def test_try_restore_session_token_silent_sso_failure(auth):
         with patch.object(auth, "_session") as mock_session:
             mock_session.cookies.keys.return_value = ["dummy"]
             
-            init_resp = _mock_resp({"RedirectUrl": "https://sso.redirect"}, status_code=200)
+            init_resp = _mock_resp({"RedirectUrl": "https://sso.orlen.pl/redirect"}, status_code=200)
             sso_resp = _mock_resp(status_code=200)
             sso_resp.url = "https://ebok.myorlen.pl/login"  # Not home, so failed
             
