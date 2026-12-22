@@ -267,11 +267,7 @@ class OrlenIDAuth(AuthMethod):
     def _init_session(self) -> None:
         _LOGGER.debug("Initializing session with GET %s", BASE_URL)
         resp = self._session.get(BASE_URL, timeout=30)
-        _LOGGER.debug(
-            "Session init status: %s, cookies: %s",
-            resp.status_code,
-            dict(self._session.cookies),
-        )
+        _LOGGER.debug("Session init status: %s", resp.status_code)
 
     def _fetch_auth_token(self) -> str:
         auth_token_url = (
@@ -344,12 +340,8 @@ class OrlenIDAuth(AuthMethod):
             raise InvalidAuthError(
                 "OrlenID rejected credentials or returned an unexpected login page"
             )
-        _LOGGER.info(
-            "OrlenID MFA required; post_url=%s field=%s hidden_fields=%s",
-            action,
-            mfa_field,
-            list(fields.keys()),
-        )
+        # The action URL carries session state, so it stays out of the logs.
+        _LOGGER.info("OrlenID MFA required; otp_field=%s", mfa_field)
         return {
             "username": self.username,
             "password": self.password,
@@ -400,8 +392,7 @@ class OrlenIDAuth(AuthMethod):
         )
 
         _LOGGER.info(
-            "Submitting OrlenID MFA to %s using field %s payload_keys=%s",
-            post_url,
+            "Submitting OrlenID MFA using field %s payload_keys=%s",
             field_name,
             sorted(payload.keys()),
         )
@@ -416,11 +407,7 @@ class OrlenIDAuth(AuthMethod):
             timeout=30,
             allow_redirects=True,
         )
-        _LOGGER.info(
-            "OrlenID MFA response: final_url=%s status=%s",
-            response.url,
-            response.status_code,
-        )
+        _LOGGER.info("OrlenID MFA response status: %s", response.status_code)
 
         if _looks_like_mfa_challenge(response):
             refreshed = auth._build_pending_mfa(response)
@@ -437,10 +424,9 @@ class OrlenIDAuth(AuthMethod):
             )
             raise
         except MfaFailedError:
-            _LOGGER.warning(
-                "OrlenID MFA failed; response snippet: %s",
-                response.text[:300].replace("\n", " "),
-            )
+            # Login pages can echo tokens or session state, so the response
+            # body never reaches the logs.
+            _LOGGER.warning("OrlenID MFA failed; status=%s", response.status_code)
             raise
 
         self._session = auth._session
@@ -523,11 +509,9 @@ class OrlenIDAuth(AuthMethod):
         }
 
         response_init = self._session.post(init_url, json=init_data, timeout=30)
-        _LOGGER.debug(
-            "Init login response: status=%s, body=%s",
-            response_init.status_code,
-            response_init.text[:300],
-        )
+        # The body carries the redirect URL with its session code, so only the
+        # status is logged.
+        _LOGGER.debug("Init login response: status=%s", response_init.status_code)
         if not response_init.ok:
             raise RuntimeError(
                 f"OrlenID init-login failed with status {response_init.status_code}"
@@ -556,7 +540,7 @@ class OrlenIDAuth(AuthMethod):
             raise RuntimeError(
                 "OrlenID login form action is not a trusted Orlen URL"
             )
-        _LOGGER.debug("Posting credentials to %s", post_url)
+        _LOGGER.debug("Posting credentials to the OrlenID login form")
         final_response = self._session.post(
             post_url,
             data={
@@ -573,9 +557,7 @@ class OrlenIDAuth(AuthMethod):
             allow_redirects=True,
         )
         _LOGGER.debug(
-            "Credentials posted: final_url=%s, status=%s",
-            final_response.url,
-            final_response.status_code,
+            "Credentials posted: status=%s", final_response.status_code
         )
 
         if "CANCEL_2FA" in final_response.text:

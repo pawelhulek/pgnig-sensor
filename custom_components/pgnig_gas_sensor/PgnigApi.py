@@ -109,14 +109,15 @@ class PgnigApi:
                 last_response = resp
                 continue
             if not resp.ok:
+                # Error bodies can echo account data, and the message is shown
+                # in the UI, so only the status travels with it.
                 raise RuntimeError(
-                    f"{operation} failed with status {resp.status_code}: {resp.text[:200]}"
+                    f"{operation} failed with status {resp.status_code}"
                 )
             return resp
 
         status = last_response.status_code if last_response else 401
-        body = last_response.text[:200] if last_response else ""
-        raise RuntimeError(f"{operation} failed with status {status}: {body}")
+        raise RuntimeError(f"{operation} failed with status {status}")
 
     def _get_authenticated(self, url: str, operation: str) -> requests.Response:
         return self._request_authenticated(
