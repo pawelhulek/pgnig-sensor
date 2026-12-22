@@ -8,7 +8,6 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import requests
-from requests.cookies import cookiejar_from_dict
 
 from . import AuthMethod, AuthMethodInfo, AuthRegistry, new_device_id
 from .exceptions import (
@@ -240,8 +239,14 @@ class OrlenIDAuth(AuthMethod):
                 self._device_id = stored_device_id
             cookies = session_data.get("cookies", [])
             if isinstance(cookies, dict):
-                cookiejar_from_dict(cookies, self._session.cookies)
-            elif cookies:
+                # Legacy dict shape carries no domain/path per cookie; treat it
+                # like the empty-domain list fallback instead of silently
+                # dropping it (cookiejar_from_dict returns a new jar).
+                cookies = [
+                    {"name": name, "value": value, "domain": "", "path": "/"}
+                    for name, value in cookies.items()
+                ]
+            if cookies:
                 _restore_cookies(self._session, cookies)
             # Persisted token is not restored — it expires independently of OIDC cookies.
         self._session.cookies.set("pgnig-ebok-device-token", self._device_id)
@@ -371,8 +376,11 @@ class OrlenIDAuth(AuthMethod):
         auth._session.headers.update(browser_headers)
         cookies = pending.get("cookies", [])
         if isinstance(cookies, dict):
-            auth._session.cookies = cookiejar_from_dict(cookies)
-        else:
+            cookies = [
+                {"name": name, "value": value, "domain": "", "path": "/"}
+                for name, value in cookies.items()
+            ]
+        if cookies:
             _restore_cookies(auth._session, cookies)
         auth._session.cookies.set("pgnig-ebok-device-token", auth._device_id)
         auth._mfa_enabled = pending.get("mfa_enabled", True)

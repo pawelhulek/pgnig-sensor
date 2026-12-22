@@ -275,6 +275,23 @@ def test_explicit_device_id_is_used():
     assert _device_cookie(auth) == "entry-device-id"
 
 
+def test_session_data_dict_cookies_are_restored():
+    """Legacy dict-shaped sessions must survive: cookiejar_from_dict returns a
+    new jar, so ignoring its return value silently dropped these cookies."""
+    cls = AuthRegistry.get("orlen_id")
+    auth = cls(
+        "oid_user@test.pl",
+        "oid_pass",
+        session_data={
+            "device_id": "stored-device",
+            "cookies": {"KEYCLOAK_SESSION": "abc"},
+        },
+    )
+
+    assert auth.session.cookies.get("KEYCLOAK_SESSION") == "abc"
+    assert auth._device_id == "stored-device"
+
+
 def test_stored_device_id_still_wins():
     """Existing installs keep the device Orlen has already seen and trusted."""
     OrlenIDAuth = AuthRegistry.get("orlen_id")
