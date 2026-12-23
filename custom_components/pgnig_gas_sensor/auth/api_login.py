@@ -8,7 +8,7 @@ from . import AuthMethod, AuthMethodInfo, AuthRegistry, device_id
 _LOGGER = logging.getLogger(__name__)
 
 BASE_URL = "https://ebok.myorlen.pl"
-login_url = f"{BASE_URL}/auth/login?api-version=3.0"
+login_url = f"{BASE_URL}/auth/login-v3?api-version=3.0"
 
 browser_headers = {
     'Accept': 'application/json',
