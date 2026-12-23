@@ -258,7 +258,7 @@ class OrlenIDAuth(AuthMethod):
 
     def _fetch_auth_token(self) -> str:
         auth_token_url = (
-            f"{BASE_URL}/auth/get-auth-token?deviceId={self._device_id}&api-version=3.0"
+            f"{BASE_URL}/auth/get-auth-token-v2?deviceId={self._device_id}&api-version=3.0"
         )
         res_auth = self._session.get(
             auth_token_url,
@@ -274,7 +274,11 @@ class OrlenIDAuth(AuthMethod):
                 f"Auth token request failed with status {res_auth.status_code}: "
                 f"{res_auth.text[:200]}"
             )
-        token = res_auth.json().get("Token", "")
+        try:
+            token = res_auth.json().get("Token", "")
+        except ValueError as err:
+            # EBOK answers unknown paths with its HTML landing page and status 200.
+            raise RuntimeError("Auth token response is not JSON") from err
         if not token:
             raise RuntimeError("Auth token response missing Token field")
         self._cached_token = token

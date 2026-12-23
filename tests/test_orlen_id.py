@@ -294,3 +294,34 @@ def test_interactive_login_drops_stale_cookies_but_keeps_the_device():
 
     assert "KEYCLOAK_SESSION" not in seen["cookies"]
     assert seen["cookies"].get("pgnig-ebok-device-token") == "dev-123"
+
+
+def _html_resp():
+    """EBOK answers unknown paths with its HTML landing page and status 200."""
+    resp = _mock_resp(text="<!doctype html><html></html>", status_code=200)
+    resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "", 0)
+    return resp
+
+
+def test_fetch_auth_token_uses_current_endpoint(auth):
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.get.return_value = _mock_resp({"Token": "tok"}, status_code=200)
+        assert auth._fetch_auth_token() == "tok"
+    url = mock_session.get.call_args.args[0]
+    assert url.startswith("https://ebok.myorlen.pl/auth/get-auth-token-v2?")
+
+
+def test_fetch_auth_token_reports_html_as_runtime_error(auth):
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.get.return_value = _html_resp()
+        with pytest.raises(RuntimeError, match="not JSON"):
+            auth._fetch_auth_token()
+
+
+def test_try_restore_session_token_survives_html_token_response(auth):
+    """An HTML answer must fall through to re-authentication, not escape."""
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.cookies.keys.return_value = ["dummy"]
+        mock_session.get.return_value = _html_resp()
+        mock_session.post.return_value = _mock_resp({}, status_code=200)
+        assert auth._try_restore_session_token() is None

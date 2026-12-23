@@ -93,3 +93,12 @@ def test_login_raises_on_missing_token(auth):
         )
         with pytest.raises(RuntimeError, match="missing 'Token' field"):
             auth.login()
+
+
+def test_login_posts_to_current_endpoint(auth):
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.get.return_value = _make_mock_response(status_code=200)
+        mock_session.post.return_value = _make_mock_response({"Token": "tok"})
+        assert auth.login() == "tok"
+    url = mock_session.post.call_args.args[0]
+    assert url.startswith("https://ebok.myorlen.pl/auth/login-v3?")
