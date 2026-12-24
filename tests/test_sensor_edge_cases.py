@@ -72,7 +72,17 @@ async def test_meter_sensor_units(hass: HomeAssistant):
 async def test_invoice_sensor_units(hass: HomeAssistant):
     sensor = PgnigInvoiceSensor(build_stub_coordinator(hass), "M1", 1)
     assert sensor.native_unit_of_measurement == "PLN"
-    assert sensor.device_class == "monetary"
+    assert sensor.device_class is None
+    # Changing this invalidates the statistics existing installs have recorded.
+    assert sensor.state_class == "measurement"
+
+
+async def test_cost_sensor_units(hass: HomeAssistant):
+    """A price per m³ is a rate, not an amount of money."""
+    sensor = PgnigCostTrackingSensor(build_stub_coordinator(hass), "M1", 1)
+    assert sensor.native_unit_of_measurement == "PLN/m³"
+    assert sensor.device_class is None
+    assert sensor.state_class == "measurement"
 
 
 # --- no data yet -------------------------------------------------------
@@ -81,19 +91,19 @@ async def test_invoice_sensor_units(hass: HomeAssistant):
 @pytest.mark.parametrize("sensor_class", SENSOR_CLASSES)
 async def test_state_is_none_before_the_first_poll(hass: HomeAssistant, sensor_class):
     coordinator = build_stub_coordinator(hass, has_data=False)
-    assert sensor_class(coordinator, "M1", 1).state is None
+    assert sensor_class(coordinator, "M1", 1).native_value is None
 
 
 async def test_meter_sensor_without_a_reading(hass: HomeAssistant):
     coordinator = build_stub_coordinator(hass, readings={"M1": None})
     sensor = PgnigSensor(coordinator, "M1", 1)
-    assert sensor.state is None
+    assert sensor.native_value is None
     assert sensor.extra_state_attributes == {}
 
 
 async def test_invoice_sensor_without_invoices(hass: HomeAssistant):
     sensor = PgnigInvoiceSensor(build_stub_coordinator(hass), "M1", 1)
-    assert sensor.state == 0
+    assert sensor.native_value == 0
     attrs = sensor.extra_state_attributes
     assert attrs["next_payment_date"] is None
     assert attrs["next_payment_amount_to_pay"] is None
@@ -103,7 +113,7 @@ async def test_invoice_sensor_without_invoices(hass: HomeAssistant):
 
 async def test_cost_sensor_without_invoices(hass: HomeAssistant):
     sensor = PgnigCostTrackingSensor(build_stub_coordinator(hass), "M1", 1)
-    assert sensor.state is None
+    assert sensor.native_value is None
     assert sensor.extra_state_attributes == {}
 
 
@@ -124,7 +134,7 @@ async def test_cost_sensor_ignores_invoices_that_do_not_count(
         hass,
         invoices=[make_invoice(gross_amount=50.0, wear_m3=10.0, **invoice_kwargs)],
     )
-    assert PgnigCostTrackingSensor(coordinator, "M1", 1).state is None
+    assert PgnigCostTrackingSensor(coordinator, "M1", 1).native_value is None
 
 
 # --- attributes --------------------------------------------------------
@@ -197,12 +207,14 @@ async def test_cost_sensor_attributes(hass: HomeAssistant):
         invoices=[
             make_invoice(
                 id_pp="1", gross_amount=200.0, wear_m3=50.0,
+                date=datetime(2022, 8, 15),
                 paying_deadline_date=datetime(2022, 9, 1), number="INV-123",
             )
         ],
     )
     attrs = PgnigCostTrackingSensor(coordinator, "M1", 1).extra_state_attributes
-    assert attrs["last_invoice_date"] == datetime(2022, 9, 1)
+    assert attrs["last_invoice_date"] == datetime(2022, 8, 15)
+    assert attrs["last_invoice_payment_deadline"] == datetime(2022, 9, 1)
     assert attrs["last_invoice_gross_amount"] == 200.0
     assert attrs["last_invoice_wear_m3"] == 50.0
     assert attrs["last_invoice_number"] == "INV-123"
@@ -215,13 +227,13 @@ async def test_state_follows_the_coordinator(hass: HomeAssistant):
     """A new poll must be picked up without the entity calling the API."""
     coordinator = build_stub_coordinator(hass, readings={"M1": make_reading(value=1)})
     sensor = PgnigSensor(coordinator, "M1", 1)
-    assert sensor.state == 1
+    assert sensor.native_value == 1
 
     coordinator.data = PgnigData(readings={"M1": make_reading(value=7)}, invoices=())
     with patch.object(PgnigSensor, "async_write_ha_state") as write_state:
         sensor._handle_coordinator_update()
 
-    assert sensor.state == 7
+    assert sensor.native_value == 7
     write_state.assert_called_once()
 
 

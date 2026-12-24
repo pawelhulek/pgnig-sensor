@@ -1,7 +1,7 @@
 import logging
 import threading
 from datetime import date
-from typing import Callable
+from typing import Any, Callable
 
 import requests
 
@@ -14,6 +14,7 @@ from .auth.exceptions import SessionExpiredError
 from .auth.orlen_id import OrlenIDAuth
 from .const import AUTH_METHOD_ORLEN_ID, DEFAULT_AUTH_METHOD
 from .exceptions import ReadingRejectedError
+from .parsing import ApiFormatError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +28,21 @@ invoices_url = (
     "?pageNumber=1&pageSize=12&api-version=3.0"
 )
 add_reading_url = "https://ebok.myorlen.pl/crm/add-ppg-reading-v2?api-version=3.0"
+
+
+def _json(resp: requests.Response, operation: str) -> Any:
+    """Decode a reply, naming the likely cause when it is a web page.
+
+    EBOK answers a path it no longer knows with its home page and status 200,
+    which otherwise surfaces as "Expecting value: line 1 column 1 (char 0)".
+    """
+    try:
+        return resp.json()
+    except ValueError as err:
+        raise ApiFormatError(
+            f"{operation}: Orlen returned something other than data; "
+            "its API has probably changed"
+        ) from err
 
 
 class PgnigApi:
@@ -138,15 +154,15 @@ class PgnigApi:
 
     def meterList(self) -> PpgList:
         resp = self._get_authenticated(devices_list_url, "Meter list")
-        return ppg_list_from_dict(resp.json())
+        return ppg_list_from_dict(_json(resp, "Meter list"))
 
     def readingForMeter(self, meter_id) -> PpgReadingForMeter:
         resp = self._get_authenticated(readings_url + meter_id, "Reading")
-        return ppg_reading_for_meter_from_dict(resp.json())
+        return ppg_reading_for_meter_from_dict(_json(resp, "Reading"))
 
     def invoices(self) -> Invoices:
         resp = self._get_authenticated(invoices_url, "Invoices")
-        return invoices_from_dict(resp.json())
+        return invoices_from_dict(_json(resp, "Invoices"))
 
     def addReading(
         self,
@@ -172,7 +188,7 @@ class PgnigApi:
         resp = self._post_authenticated(
             add_reading_url, submission.to_payload(), "Add reading"
         )
-        data = resp.json()
+        data = _json(resp, "Add reading")
         code = data.get("Code")
         if code != 0:
             message = error_message(code)

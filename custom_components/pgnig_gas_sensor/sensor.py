@@ -168,7 +168,7 @@ class PgnigBaseSensor(CoordinatorEntity[PgnigCoordinator], SensorEntity):
     def _handle_coordinator_update(self) -> None:
         self._refresh_state()
         _LOGGER.debug(
-            "%s %s updated: %s", self.translation_key, self.meter_id, self.state
+            "%s %s updated: %s", self.translation_key, self.meter_id, self.native_value
         )
         super()._handle_coordinator_update()
 
@@ -197,7 +197,7 @@ class PgnigSensor(PgnigBaseSensor):
         return data.readings.get(self.meter_id)
 
     @property
-    def state(self):
+    def native_value(self):
         if self._state is None:
             return None
         return self._state.value
@@ -218,20 +218,24 @@ class PgnigSensor(PgnigBaseSensor):
 
 
 class PgnigInvoiceSensor(PgnigBaseSensor):
-    """Total still owed, plus the next payment due."""
+    """Total still owed, plus the next payment due.
+
+    No device class: Home Assistant only allows "monetary" with the "total"
+    state class, and switching to that would invalidate the statistics existing
+    installs have recorded. A balance is a measurement anyway.
+    """
 
     _unique_id_prefix = "pgnig_invoice_sensor"
     _attr_translation_key = "unpaid_invoices"
 
     _attr_native_unit_of_measurement = "PLN"
-    _attr_device_class = SensorDeviceClass.MONETARY
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def _state_from(self, data: PgnigData):
         return invoice_summary(data.invoices, self.id_local)
 
     @property
-    def state(self):
+    def native_value(self):
         if self._state is None:
             return None
         return self._state.get("sumOfUnpaidInvoices")
@@ -248,20 +252,22 @@ class PgnigInvoiceSensor(PgnigBaseSensor):
 
 
 class PgnigCostTrackingSensor(PgnigBaseSensor):
-    """Price per m³ from the most recent priced invoice."""
+    """Price per m³ from the most recent priced invoice.
+
+    No device class: "monetary" is for amounts of money, and this is a rate.
+    """
 
     _unique_id_prefix = "pgnig_cost_tracking_sensor"
     _attr_translation_key = "unit_cost"
 
     _attr_native_unit_of_measurement = "PLN/m³"
-    _attr_device_class = SensorDeviceClass.MONETARY
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def _state_from(self, data: PgnigData):
         return latest_priced_invoice(data.invoices, self.id_local)
 
     @property
-    def state(self):
+    def native_value(self):
         if self._state is None:
             return None
         gas_m3 = self._state.wear_m3 or self._state.wear
@@ -273,7 +279,8 @@ class PgnigCostTrackingSensor(PgnigBaseSensor):
     def extra_state_attributes(self):
         attrs = dict()
         if self._state is not None:
-            attrs["last_invoice_date"] = self._state.paying_deadline_date
+            attrs["last_invoice_date"] = self._state.date
+            attrs["last_invoice_payment_deadline"] = self._state.paying_deadline_date
             attrs["last_invoice_gross_amount"] = self._state.gross_amount
             attrs["last_invoice_wear_m3"] = self._state.wear_m3
             attrs["last_invoice_wear_KWH"] = self._state.wear_kwh
