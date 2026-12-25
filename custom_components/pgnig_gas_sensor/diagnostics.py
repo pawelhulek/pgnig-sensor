@@ -8,14 +8,27 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD, CONF_ORLEN_SESSION
+from .auth import stored_device_id
+from .const import (
+    CONF_AUTH_METHOD,
+    CONF_DEVICE_ID,
+    CONF_ORLEN_SESSION,
+    DEFAULT_AUTH_METHOD,
+)
 from .PgnigApi import PgnigApi
 from .Invoices import InvoicesList
 from .PpgReadingForMeter import MeterReading
 
 _LOGGER = logging.getLogger(__name__)
 
-TO_REDACT = {"username", "password", CONF_ORLEN_SESSION, "token", "cookies"}
+TO_REDACT = {
+    "username",
+    "password",
+    CONF_ORLEN_SESSION,
+    CONF_DEVICE_ID,
+    "token",
+    "cookies",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -28,7 +41,13 @@ async def async_get_config_entry_diagnostics(
     auth_method = config_entry.data.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD)
 
     session_data = config_entry.data.get(CONF_ORLEN_SESSION)
-    api = PgnigApi(username, password, auth_method, session_data=session_data)
+    api = PgnigApi(
+        username,
+        password,
+        auth_method,
+        session_data=session_data,
+        device_id=stored_device_id(config_entry.data),
+    )
 
     meters = await hass.async_add_executor_job(api.meterList)
     invoices = await hass.async_add_executor_job(api.invoices)

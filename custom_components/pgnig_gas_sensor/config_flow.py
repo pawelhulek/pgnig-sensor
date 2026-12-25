@@ -9,11 +9,12 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 
-from .auth import AuthRegistry
+from .auth import AuthRegistry, new_device_id, stored_device_id
 from .auth.exceptions import MfaFailedError, MfaRequired, MfaSessionExpiredError
 from .const import (
     AUTH_METHOD_ORLEN_ID,
     CONF_AUTH_METHOD,
+    CONF_DEVICE_ID,
     CONF_MFA_CODE,
     CONF_ORLEN_SESSION,
     CONF_MFA_ENABLED,
@@ -35,6 +36,9 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
         self._pending_mfa: dict[str, Any] | None = None
         self._login_context: dict[str, Any] | None = None
         self._authenticated_api: PgnigApi | None = None
+        # One token for the whole flow: every retry with a new one would look
+        # like another unknown device to Orlen.
+        self._device_id = new_device_id()
 
     async def async_step_import(self, import_config):
         return self.async_abort(reason="one_instance_at_a_time_please")
@@ -112,15 +116,23 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
         username: str,
         password: str,
         auth_method: str,
-        session_data: dict[str, Any] | None = None,
+        entry_data: Mapping[str, Any] | None = None,
     ) -> None:
-        """Log in, reusing an existing session when there is one.
+        """Log in, reusing an existing entry's session and device token.
 
-        The stored session carries the device token Orlen recognises. Starting
-        from scratch looks like a new device and draws an SMS challenge every
-        time, so re-auth and reconfigure hand their entry's session back in.
+        Orlen recognises an install by its device token. Starting from scratch
+        looks like a new device and draws an SMS challenge every time, so
+        re-auth and reconfigure hand their entry's data back in.
         """
-        api = PgnigApi(username, password, auth_method, session_data=session_data)
+        stored = entry_data or {}
+        self._device_id = stored_device_id(stored) or self._device_id
+        api = PgnigApi(
+            username,
+            password,
+            auth_method,
+            session_data=stored.get(CONF_ORLEN_SESSION),
+            device_id=self._device_id,
+        )
         await self.hass.async_add_executor_job(
             lambda: api.login(allow_interactive=True)
         )
@@ -134,6 +146,7 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             self._login_context["username"],
             self._login_context["password"],
             self._login_context["auth_method"],
+            device_id=self._device_id,
         )
         await self.hass.async_add_executor_job(
             api.complete_mfa, self._pending_mfa, code
@@ -161,6 +174,7 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_USERNAME: self._login_context["username"],
                 CONF_PASSWORD: self._login_context["password"],
                 CONF_AUTH_METHOD: self._login_context["auth_method"],
+                CONF_DEVICE_ID: self._device_id,
                 CONF_MFA_ENABLED: self._login_context.get("mfa_enabled", False),
             }
         )
@@ -314,6 +328,7 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
                         CONF_AUTH_METHOD: auth_method,
+                        CONF_DEVICE_ID: self._device_id,
                         CONF_MFA_ENABLED: False,
                     }
                 )
@@ -389,7 +404,7 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await self._perform_login(
                     username, password, auth_method,
-                    session_data=config_entry.data.get(CONF_ORLEN_SESSION),
+                    entry_data=config_entry.data,
                 )
                 data = self._with_orlen_session(
                     {
@@ -397,6 +412,7 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
                         CONF_AUTH_METHOD: auth_method,
+                        CONF_DEVICE_ID: self._device_id,
                         CONF_MFA_ENABLED: False,
                     }
                 )
@@ -450,13 +466,14 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await self._perform_login(
                     username, password, auth_method,
-                    session_data=config_entry.data.get(CONF_ORLEN_SESSION),
+                    entry_data=config_entry.data,
                 )
                 data = self._with_orlen_session(
                     {
                         CONF_USERNAME: username,
                         CONF_PASSWORD: password,
                         CONF_AUTH_METHOD: auth_method,
+                        CONF_DEVICE_ID: self._device_id,
                         CONF_MFA_ENABLED: False,
                     }
                 )

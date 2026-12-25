@@ -5,12 +5,13 @@ import logging
 import re
 from html import unescape
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import requests
-from requests.cookies import cookiejar_from_dict
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
-from . import AuthMethod, AuthMethodInfo, AuthRegistry, device_id
+from . import AuthMethod, AuthMethodInfo, AuthRegistry, new_device_id
 from .exceptions import (
     InvalidAuthError,
     MfaFailedError,
@@ -51,6 +52,32 @@ FORM_URLENCODED_HEADERS = {
 MFA_FIELD_CANDIDATES = ("code", "otp", "totp", "smsCode", "mfa_code", "verificationCode")
 
 LOGIN_FORM_FIELD_NAMES = {"username", "password", "credentialId"}
+
+# Redirect URLs and form actions arrive from HTTP responses. Before they are
+# followed - and above all before credentials are posted to one - the host has
+# to belong to Orlen, or a compromised or misconfigured endpoint could steer
+# the login flow at an attacker's server.
+_TRUSTED_HOST_SUFFIXES = ("orlen.pl", "myorlen.pl")
+
+
+def _is_trusted_url(url: str) -> bool:
+    """Whether a URL leads to Orlen over an encrypted connection.
+
+    Parsed with urllib3 because that is what requests connects with. urlparse
+    reads some URLs differently: it takes `https://evil.example\\@orlen.pl` for
+    orlen.pl, while the request goes to evil.example.
+    """
+    try:
+        parsed = parse_url(url)
+    except LocationParseError:
+        return False
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.host or "").lower()
+    return any(
+        host == suffix or host.endswith("." + suffix)
+        for suffix in _TRUSTED_HOST_SUFFIXES
+    )
 
 
 def _loggable(url: str) -> str:
@@ -210,20 +237,31 @@ class OrlenIDAuth(AuthMethod):
         password: str,
         session_data: dict[str, Any] | None = None,
         mfa_enabled: bool = True,
+        device_id: str | None = None,
     ) -> None:
         self.username = username
         self.password = password
-        self._device_id = device_id(username)
+        # A stored session wins: it carries the device Orlen has already seen
+        # and trusted. Otherwise use the id persisted with the config entry,
+        # or a fresh random one (never derived from the username).
+        self._device_id = device_id or new_device_id()
         self._session = requests.Session()
         self._session.headers.update(browser_headers)
         self._cached_token: str = ""
         self._mfa_enabled = mfa_enabled
         if session_data:
-            self._device_id = session_data.get("device_id", self._device_id)
+            stored_device_id = session_data.get("device_id")
+            if stored_device_id:
+                self._device_id = stored_device_id
             cookies = session_data.get("cookies", [])
             if isinstance(cookies, dict):
-                cookiejar_from_dict(cookies, self._session.cookies)
-            elif cookies:
+                # The dict shape carries no domain or path per cookie; treat it
+                # like the empty-domain fallback of the list shape.
+                cookies = [
+                    {"name": name, "value": value, "domain": "", "path": "/"}
+                    for name, value in cookies.items()
+                ]
+            if cookies:
                 _restore_cookies(self._session, cookies)
             # Persisted token is not restored — it expires independently of OIDC cookies.
         self._session.cookies.set("pgnig-ebok-device-token", self._device_id)
@@ -259,7 +297,8 @@ class OrlenIDAuth(AuthMethod):
 
     def _fetch_auth_token(self) -> str:
         auth_token_url = (
-            f"{BASE_URL}/auth/get-auth-token-v2?deviceId={self._device_id}&api-version=3.0"
+            f"{BASE_URL}/auth/get-auth-token-v2?deviceId={quote(self._device_id, safe='')}"
+            f"&api-version=3.0"
         )
         res_auth = self._session.get(
             auth_token_url,
@@ -356,8 +395,11 @@ class OrlenIDAuth(AuthMethod):
         auth._session.headers.update(browser_headers)
         cookies = pending.get("cookies", [])
         if isinstance(cookies, dict):
-            auth._session.cookies = cookiejar_from_dict(cookies)
-        else:
+            cookies = [
+                {"name": name, "value": value, "domain": "", "path": "/"}
+                for name, value in cookies.items()
+            ]
+        if cookies:
             _restore_cookies(auth._session, cookies)
         auth._session.cookies.set("pgnig-ebok-device-token", auth._device_id)
         auth._mfa_enabled = pending.get("mfa_enabled", True)
@@ -368,6 +410,10 @@ class OrlenIDAuth(AuthMethod):
         auth = self.from_pending(pending)
         post_url = pending["mfa_post_url"]
         field_name = pending["mfa_field_name"]
+        if not _is_trusted_url(post_url):
+            raise InvalidAuthError(
+                "OrlenID MFA form action is not a trusted Orlen URL"
+            )
         otp_code = _normalize_otp_code(code)
         if not otp_code:
             raise MfaFailedError("MFA code is empty")
@@ -454,6 +500,12 @@ class OrlenIDAuth(AuthMethod):
                 resp_init = self._session.post(init_url, json=init_data, timeout=30)
                 if resp_init.ok and "RedirectUrl" in resp_init.json():
                     redirect_url = resp_init.json()["RedirectUrl"]
+                    if not _is_trusted_url(redirect_url):
+                        _LOGGER.warning(
+                            "Silent SSO refresh pointed at an untrusted host; refusing"
+                        )
+                        self._cached_token = ""
+                        return None
                     resp_sso = self._session.get(redirect_url, timeout=30, allow_redirects=True)
                     if f"{BASE_URL}/home" in resp_sso.url:
                         _LOGGER.debug("Silent SSO refresh successful")
@@ -506,6 +558,10 @@ class OrlenIDAuth(AuthMethod):
         redirect_url = response_init.json().get("RedirectUrl")
         if not redirect_url:
             raise RuntimeError("OrlenID init-login response missing RedirectUrl")
+        if not _is_trusted_url(redirect_url):
+            raise RuntimeError(
+                "OrlenID init-login returned an untrusted redirect URL"
+            )
 
         response_page = self._session.get(redirect_url, timeout=30)
         match = re.search(r'action="([^"]+)"', response_page.text)
@@ -518,6 +574,10 @@ class OrlenIDAuth(AuthMethod):
             raise RuntimeError("OrlenID login form not found on SSO page")
 
         post_url = match.group(1).replace("&amp;", "&")
+        if not _is_trusted_url(post_url):
+            raise RuntimeError(
+                "OrlenID login form action is not a trusted Orlen URL"
+            )
         _LOGGER.debug("Posting credentials to %s", _loggable(post_url))
         final_response = self._session.post(
             post_url,
@@ -545,6 +605,10 @@ class OrlenIDAuth(AuthMethod):
             match = re.search(r'action="([^"]+)"', final_response.text)
             if match:
                 action_url = match.group(1).replace("&amp;", "&")
+                if not _is_trusted_url(action_url):
+                    raise RuntimeError(
+                        "OrlenID 2FA enrollment form action is not a trusted Orlen URL"
+                    )
                 final_response = self._session.post(
                     action_url,
                     data={"CANCEL_2FA": "Pomiń"},

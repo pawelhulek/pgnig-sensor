@@ -2,6 +2,7 @@ import logging
 import threading
 from datetime import date
 from typing import Any, Callable
+from urllib.parse import quote
 
 import requests
 
@@ -53,6 +54,7 @@ class PgnigApi:
         auth_method=DEFAULT_AUTH_METHOD,
         session_data=None,
         mfa_enabled=True,
+        device_id=None,
     ) -> None:
         self.username = username
         self.password = password
@@ -61,10 +63,15 @@ class PgnigApi:
             raise ValueError(f"Unknown auth method: {auth_method}")
         self._auth_method = auth_method
         if auth_method == AUTH_METHOD_ORLEN_ID:
-            self._auth = auth_class(username, password, session_data=session_data, mfa_enabled=mfa_enabled)
+            self._auth = auth_class(username, password, session_data=session_data, mfa_enabled=mfa_enabled, device_id=device_id)
         else:
-            self._auth = auth_class(username, password)
+            self._auth = auth_class(username, password, device_id=device_id)
         self._login_lock = threading.RLock()
+
+    @property
+    def device_id(self) -> str:
+        """The device token Orlen recognises this install by."""
+        return self._auth.device_id
 
     def _api_headers(self, token):
         return {
@@ -125,14 +132,15 @@ class PgnigApi:
                 last_response = resp
                 continue
             if not resp.ok:
+                # Error bodies can echo account data, and the message is shown
+                # in the UI, so only the status travels with it.
                 raise RuntimeError(
-                    f"{operation} failed with status {resp.status_code}: {resp.text[:200]}"
+                    f"{operation} failed with status {resp.status_code}"
                 )
             return resp
 
         status = last_response.status_code if last_response else 401
-        body = last_response.text[:200] if last_response else ""
-        raise RuntimeError(f"{operation} failed with status {status}: {body}")
+        raise RuntimeError(f"{operation} failed with status {status}")
 
     def _get_authenticated(self, url: str, operation: str) -> requests.Response:
         return self._request_authenticated(
@@ -157,7 +165,11 @@ class PgnigApi:
         return ppg_list_from_dict(_json(resp, "Meter list"))
 
     def readingForMeter(self, meter_id) -> PpgReadingForMeter:
-        resp = self._get_authenticated(readings_url + meter_id, "Reading")
+        # meter_id comes from the meter list response; encode it so an odd or
+        # compromised value cannot append extra query parameters.
+        resp = self._get_authenticated(
+            readings_url + quote(str(meter_id), safe=""), "Reading"
+        )
         return ppg_reading_for_meter_from_dict(_json(resp, "Reading"))
 
     def invoices(self) -> Invoices:

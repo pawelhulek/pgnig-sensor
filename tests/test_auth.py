@@ -1,34 +1,32 @@
-"""Tests for auth module: AuthRegistry, AuthMethod, device_id."""
+"""Tests for auth module: AuthRegistry, AuthMethod, device id."""
 import re
 
 from custom_components.pgnig_gas_sensor.auth import (
     AuthRegistry,
     AuthMethod,
-    device_id,
+    new_device_id,
     AuthMethodInfo,
 )
 
 
 def test_device_id_format():
-    result = device_id("test@example.com")
+    result = new_device_id()
     assert re.match(r"^[0-9a-f]{32}$", result)
 
 
-def test_device_id_is_stable_for_one_account():
-    """Orlen remembers devices by this token and SMS-challenges unknown ones.
+def test_device_id_is_random():
+    """Orlen trusts the device token to skip the SMS challenge, so it must not
+    be recomputable from the username: two calls must never collide.
 
-    A fresh value per call made every login look like a new device, so MFA was
-    demanded every time and the integration could never recover on its own.
+    Stability across restarts comes from persisting the generated value with
+    the config entry and the exported session, not from deriving it from
+    account data.
     """
-    assert device_id("same@user.com") == device_id("same@user.com")
-
-
-def test_device_id_differs_between_accounts():
-    assert device_id("a@user.com") != device_id("b@user.com")
+    assert new_device_id() != new_device_id()
 
 
 def test_device_id_does_not_leak_the_username():
-    assert "same@user.com" not in device_id("same@user.com")
+    assert "same@user.com" not in new_device_id()
 
 
 def test_auth_registry_contains_registered_methods():

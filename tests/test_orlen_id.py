@@ -5,6 +5,7 @@ import pytest
 import requests
 
 from custom_components.pgnig_gas_sensor.auth import AuthRegistry
+from custom_components.pgnig_gas_sensor.auth.orlen_id import _is_trusted_url
 from custom_components.pgnig_gas_sensor.auth.exceptions import (
     InvalidAuthError,
     MfaFailedError,
@@ -64,12 +65,12 @@ def test_login_full_flow_success(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://ebok.myorlen.pl/home"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
             mock_token_resp,
         ]
         token = auth.login(allow_interactive=True)
@@ -82,7 +83,7 @@ def test_login_raises_when_login_form_missing(auth):
         auth, "_try_restore_session_token", return_value=None
     ):
         mock_session.post.return_value = _mock_resp(
-            {"RedirectUrl": "https://oid.example.com/auth"}, status_code=200
+            {"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200
         )
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
@@ -99,12 +100,12 @@ def test_login_raises_invalid_auth_when_not_redirected_to_home(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://oid-ws.orlen.pl/login-actions/authenticate"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
         ]
         with pytest.raises(InvalidAuthError):
             auth.login(allow_interactive=True)
@@ -117,12 +118,12 @@ def test_login_raises_when_auth_token_request_fails(auth):
         cred_resp = _mock_resp(status_code=200)
         cred_resp.url = "https://ebok.myorlen.pl/home"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth"}, status_code=200),
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth"}, status_code=200),
             cred_resp,
         ]
         mock_session.get.side_effect = [
             _mock_resp(status_code=200),
-            _mock_resp(text='<form action="https://oid.example.com/auth">'),
+            _mock_resp(text='<form action="https://oid.orlen.pl/auth">'),
             _mock_resp(status_code=401, text="unauthorized"),
         ]
         with pytest.raises(RuntimeError, match="Auth token"):
@@ -153,6 +154,84 @@ def test_session_data_restores_cookies_not_token():
         token = auth.login(allow_interactive=True)
         assert token == "fresh-token"
         mock_fetch.assert_called_once()
+
+
+def test_login_refuses_untrusted_redirect_url(auth):
+    """A redirect to a host Orlen does not control must never be followed."""
+    with patch.object(auth, "_session") as mock_session, patch.object(
+        auth, "_try_restore_session_token", return_value=None
+    ):
+        mock_session.post.return_value = _mock_resp(
+            {"RedirectUrl": "https://evil.example.com/auth"}, status_code=200
+        )
+        with pytest.raises(RuntimeError, match="untrusted redirect"):
+            auth.login(allow_interactive=True)
+        # Credentials must not be posted anywhere after the refusal.
+        assert mock_session.post.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "url", ["https://oid-ws.orlen.pl/auth?x=1", "https://ebok.myorlen.pl/home"]
+)
+def test_orlen_urls_are_trusted(url):
+    assert _is_trusted_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # requests reads a backslash as the end of the host, urlparse does not.
+        "https://evil.example\\@orlen.pl/auth",
+        "https://evil.example\\.orlen.pl/auth",
+        "https://orlen.pl@evil.example/auth",
+        "https://orlen.pl.evil.example/auth",
+        "https://evilorlen.pl/auth",
+        "http://oid-ws.orlen.pl/auth",
+        "https://[broken/auth",
+        "/auth",
+        "",
+    ],
+)
+def test_other_urls_are_not_trusted(url):
+    assert not _is_trusted_url(url)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "https://evil.example/auth",
+        "https://evil.example\\@orlen.pl/auth",
+        "http://oid-ws.orlen.pl/auth",
+    ],
+)
+def test_password_is_not_posted_to_an_untrusted_form(auth, action):
+    with patch.object(auth, "_session") as mock_session, patch.object(
+        auth, "_try_restore_session_token", return_value=None
+    ):
+        mock_session.post.return_value = _mock_resp(
+            {"RedirectUrl": "https://oid-ws.orlen.pl/auth"}, status_code=200
+        )
+        mock_session.get.return_value = _mock_resp(text=f'<form action="{action}">')
+        with pytest.raises(RuntimeError, match="not a trusted Orlen URL"):
+            auth.login(allow_interactive=True)
+    # Only init-login was called; the form with the password never was.
+    assert mock_session.post.call_count == 1
+
+
+def test_complete_mfa_refuses_untrusted_post_url():
+    cls = AuthRegistry.get("orlen_id")
+    auth = cls("oid_user@test.pl", "oid_pass")
+    pending = {
+        "username": "oid_user@test.pl",
+        "password": "oid_pass",
+        "device_id": "dev",
+        "cookies": [],
+        "mfa_post_url": "https://evil.example.com/auth",
+        "mfa_form_fields": {},
+        "mfa_field_name": "code",
+    }
+    with pytest.raises(InvalidAuthError, match="not a trusted Orlen URL"):
+        auth.complete_mfa(pending, "123456")
 
 
 def test_login_without_interactive_raises_when_session_expired(auth):
@@ -190,7 +269,7 @@ def test_try_restore_session_token_silent_sso_success(auth):
         with patch.object(auth, "_session") as mock_session:
             mock_session.cookies.keys.return_value = ["dummy"]
             
-            init_resp = _mock_resp({"RedirectUrl": "https://sso.redirect"}, status_code=200)
+            init_resp = _mock_resp({"RedirectUrl": "https://sso.orlen.pl/redirect"}, status_code=200)
             sso_resp = _mock_resp(status_code=200)
             sso_resp.url = "https://ebok.myorlen.pl/home"
             
@@ -209,7 +288,7 @@ def test_try_restore_session_token_silent_sso_failure(auth):
         with patch.object(auth, "_session") as mock_session:
             mock_session.cookies.keys.return_value = ["dummy"]
             
-            init_resp = _mock_resp({"RedirectUrl": "https://sso.redirect"}, status_code=200)
+            init_resp = _mock_resp({"RedirectUrl": "https://sso.orlen.pl/redirect"}, status_code=200)
             sso_resp = _mock_resp(status_code=200)
             sso_resp.url = "https://ebok.myorlen.pl/login"  # Not home, so failed
             
@@ -229,20 +308,40 @@ def _device_cookie(auth) -> str:
     return auth.session.cookies.get(DEVICE_COOKIE)
 
 
-def test_two_logins_for_one_account_present_the_same_device():
-    """Without a stored session, every login used to look like a new device."""
+def test_logins_without_a_stored_session_get_fresh_random_devices():
+    """The device token must not be recomputable from the username, so two
+    installs without a stored session never present the same device. Stability
+    across restarts comes from the stored session, not from derivation.
+    """
     OrlenIDAuth = AuthRegistry.get("orlen_id")
     first = OrlenIDAuth("user@example.pl", "pw")
     second = OrlenIDAuth("user@example.pl", "pw")
 
-    assert _device_cookie(first) == _device_cookie(second)
+    assert _device_cookie(first) != _device_cookie(second)
 
 
-def test_different_accounts_get_different_devices():
+def test_explicit_device_id_is_used():
+    """The id persisted with the config entry is what a fresh login presents."""
     OrlenIDAuth = AuthRegistry.get("orlen_id")
-    assert _device_cookie(OrlenIDAuth("a@example.pl", "pw")) != _device_cookie(
-        OrlenIDAuth("b@example.pl", "pw")
+    auth = OrlenIDAuth("user@example.pl", "pw", device_id="entry-device-id")
+
+    assert _device_cookie(auth) == "entry-device-id"
+
+
+def test_session_data_dict_cookies_are_restored():
+    """Sessions stored as a plain name-to-value mapping are accepted too."""
+    cls = AuthRegistry.get("orlen_id")
+    auth = cls(
+        "oid_user@test.pl",
+        "oid_pass",
+        session_data={
+            "device_id": "stored-device",
+            "cookies": {"KEYCLOAK_SESSION": "abc"},
+        },
     )
+
+    assert auth.session.cookies.get("KEYCLOAK_SESSION") == "abc"
+    assert auth._device_id == "stored-device"
 
 
 def test_stored_device_id_still_wins():
@@ -339,13 +438,13 @@ def test_login_never_logs_session_secrets(auth, caplog):
         mock_session.cookies.keys.return_value = []
         mock_session.cookies.__iter__.return_value = iter([("sid", "cookie-SECRET")])
         page = _mock_resp(
-            text='<form action="https://oid.example.com/auth?session_code=code-SECRET">'
+            text='<form action="https://oid.orlen.pl/auth?session_code=code-SECRET">'
         )
         done = _mock_resp(text="<html></html>")
         done.url = "https://ebok.myorlen.pl/home?state=state-SECRET"
         mock_session.post.side_effect = [
-            _mock_resp({"RedirectUrl": "https://oid.example.com/auth?state=state-SECRET"},
-                       text='{"RedirectUrl": "https://oid.example.com/auth?state=state-SECRET"}',
+            _mock_resp({"RedirectUrl": "https://oid.orlen.pl/auth?state=state-SECRET"},
+                       text='{"RedirectUrl": "https://oid.orlen.pl/auth?state=state-SECRET"}',
                        status_code=200),
             done,
         ]
