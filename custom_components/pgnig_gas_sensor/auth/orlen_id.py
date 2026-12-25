@@ -53,6 +53,11 @@ MFA_FIELD_CANDIDATES = ("code", "otp", "totp", "smsCode", "mfa_code", "verificat
 LOGIN_FORM_FIELD_NAMES = {"username", "password", "credentialId"}
 
 
+def _loggable(url: str) -> str:
+    """A URL without its query, which carries one-time codes and session state."""
+    return str(url).split("?", 1)[0]
+
+
 def _iter_forms(html: str, base_url: str) -> list[tuple[str, dict[str, str]]]:
     forms: list[tuple[str, dict[str, str]]] = []
     for form_match in re.finditer(
@@ -250,11 +255,7 @@ class OrlenIDAuth(AuthMethod):
     def _init_session(self) -> None:
         _LOGGER.debug("Initializing session with GET %s", BASE_URL)
         resp = self._session.get(BASE_URL, timeout=30)
-        _LOGGER.debug(
-            "Session init status: %s, cookies: %s",
-            resp.status_code,
-            dict(self._session.cookies),
-        )
+        _LOGGER.debug("Session init status: %s", resp.status_code)
 
     def _fetch_auth_token(self) -> str:
         auth_token_url = (
@@ -271,8 +272,7 @@ class OrlenIDAuth(AuthMethod):
         _LOGGER.debug("Auth token response: status=%s", res_auth.status_code)
         if res_auth.status_code != 200:
             raise RuntimeError(
-                f"Auth token request failed with status {res_auth.status_code}: "
-                f"{res_auth.text[:200]}"
+                f"Auth token request failed with status {res_auth.status_code}"
             )
         try:
             token = res_auth.json().get("Token", "")
@@ -302,7 +302,7 @@ class OrlenIDAuth(AuthMethod):
         if f"{BASE_URL}/home" not in response.url:
             _LOGGER.info(
                 "OrlenID post-auth URL is %s; navigating to /home before token fetch",
-                response.url,
+                _loggable(response.url),
             )
             response = self._session.get(
                 f"{BASE_URL}/home",
@@ -329,7 +329,7 @@ class OrlenIDAuth(AuthMethod):
             )
         _LOGGER.info(
             "OrlenID MFA required; post_url=%s field=%s hidden_fields=%s",
-            action,
+            _loggable(action),
             mfa_field,
             list(fields.keys()),
         )
@@ -380,7 +380,7 @@ class OrlenIDAuth(AuthMethod):
 
         _LOGGER.info(
             "Submitting OrlenID MFA to %s using field %s payload_keys=%s",
-            post_url,
+            _loggable(post_url),
             field_name,
             sorted(payload.keys()),
         )
@@ -397,7 +397,7 @@ class OrlenIDAuth(AuthMethod):
         )
         _LOGGER.info(
             "OrlenID MFA response: final_url=%s status=%s",
-            response.url,
+            _loggable(response.url),
             response.status_code,
         )
 
@@ -417,8 +417,9 @@ class OrlenIDAuth(AuthMethod):
             raise
         except MfaFailedError:
             _LOGGER.warning(
-                "OrlenID MFA failed; response snippet: %s",
-                response.text[:300].replace("\n", " "),
+                "OrlenID MFA failed: final_url=%s status=%s",
+                _loggable(response.url),
+                response.status_code,
             )
             raise
 
@@ -458,7 +459,7 @@ class OrlenIDAuth(AuthMethod):
                         _LOGGER.debug("Silent SSO refresh successful")
                         return self._fetch_auth_token()
             except Exception as e:
-                _LOGGER.debug("Silent SSO refresh failed: %s", e)
+                _LOGGER.debug("Silent SSO refresh failed: %s", type(e).__name__)
                 
             self._cached_token = ""
             return None
@@ -482,7 +483,7 @@ class OrlenIDAuth(AuthMethod):
                 "OrlenID session expired; re-authenticate in Home Assistant"
             )
 
-        _LOGGER.debug("Starting OrlenID login flow for user %s", self.username)
+        _LOGGER.debug("Starting OrlenID login flow")
         self._reset_session_cookies()
         self._init_session()
 
@@ -496,11 +497,7 @@ class OrlenIDAuth(AuthMethod):
         }
 
         response_init = self._session.post(init_url, json=init_data, timeout=30)
-        _LOGGER.debug(
-            "Init login response: status=%s, body=%s",
-            response_init.status_code,
-            response_init.text[:300],
-        )
+        _LOGGER.debug("Init login response: status=%s", response_init.status_code)
         if not response_init.ok:
             raise RuntimeError(
                 f"OrlenID init-login failed with status {response_init.status_code}"
@@ -521,7 +518,7 @@ class OrlenIDAuth(AuthMethod):
             raise RuntimeError("OrlenID login form not found on SSO page")
 
         post_url = match.group(1).replace("&amp;", "&")
-        _LOGGER.debug("Posting credentials to %s", post_url)
+        _LOGGER.debug("Posting credentials to %s", _loggable(post_url))
         final_response = self._session.post(
             post_url,
             data={
@@ -539,7 +536,7 @@ class OrlenIDAuth(AuthMethod):
         )
         _LOGGER.debug(
             "Credentials posted: final_url=%s, status=%s",
-            final_response.url,
+            _loggable(final_response.url),
             final_response.status_code,
         )
 
@@ -561,7 +558,7 @@ class OrlenIDAuth(AuthMethod):
                 )
                 _LOGGER.debug(
                     "Skipped 2FA enrollment: final_url=%s, status=%s",
-                    final_response.url,
+                    _loggable(final_response.url),
                     final_response.status_code,
                 )
 

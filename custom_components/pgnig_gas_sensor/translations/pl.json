@@ -26,13 +26,13 @@
           "password": "Hasło"
         }
       },
-      "reauth": {
-        "title": "Zaktualizuj dane logowania do Orlen EBOK",
-        "description": "Twoje dane logowania są nieprawidłowe. Zaktualizuj je. \n\n\n\n {error_info}",
+      "reauth_confirm": {
+        "title": "Zaloguj się ponownie do Orlen EBOK",
+        "description": "Orlen zakończył sesję albo odrzucił zapisane dane logowania. Zatwierdź, aby zalogować się ponownie; OrlenID może wtedy wysłać kod SMS.\n\nZostaw hasło puste, aby użyć zapisanego.\n\n {error_info}",
         "data": {
           "auth_method": "Metoda logowania",
           "username": "Login",
-          "password": "Hasło"
+          "password": "Hasło (puste = zapisane hasło)"
         }
       },
       "reconfigure": {
@@ -48,13 +48,15 @@
     "error": {
       "verify_connection_failed": "Logowanie nie powiodło się!",
       "mfa_failed": "Nieprawidłowy lub wygasły kod MFA",
-      "mfa_session_expired": "Sesja MFA wygasła — zaloguj się ponownie hasłem, potem wpisz najnowszy kod SMS"
+      "mfa_session_expired": "Sesja MFA wygasła — zaloguj się ponownie hasłem, potem wpisz najnowszy kod SMS",
+      "password_required": "Podaj hasło do tego loginu"
     },
     "abort": {
       "reauth_successful": "Dane logowania zaktualizowane pomyślnie",
       "reconfigure_successful": "Konfiguracja zaktualizowana pomyślnie",
       "no_config_entry": "Nie znaleziono wpisu konfiguracji",
-      "one_instance_at_a_time_please": "Dozwolona jest tylko jedna instancja"
+      "one_instance_at_a_time_please": "Dozwolona jest tylko jedna instancja",
+      "already_configured": "To konto Orlen jest już skonfigurowane"
     }
   },
   "entity": {

@@ -5,7 +5,11 @@ import pytest
 import requests
 
 from custom_components.pgnig_gas_sensor.auth import AuthRegistry
-from custom_components.pgnig_gas_sensor.auth.exceptions import InvalidAuthError, SessionExpiredError
+from custom_components.pgnig_gas_sensor.auth.exceptions import (
+    InvalidAuthError,
+    MfaFailedError,
+    SessionExpiredError,
+)
 
 
 def _mock_resp(json_data=None, status_code=200, text=""):
@@ -325,3 +329,58 @@ def test_try_restore_session_token_survives_html_token_response(auth):
         mock_session.get.return_value = _html_resp()
         mock_session.post.return_value = _mock_resp({}, status_code=200)
         assert auth._try_restore_session_token() is None
+
+
+def test_login_never_logs_session_secrets(auth, caplog):
+    """Debug logs get pasted into public issues."""
+    caplog.set_level("DEBUG")
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.cookies = MagicMock()
+        mock_session.cookies.keys.return_value = []
+        mock_session.cookies.__iter__.return_value = iter([("sid", "cookie-SECRET")])
+        page = _mock_resp(
+            text='<form action="https://oid.example.com/auth?session_code=code-SECRET">'
+        )
+        done = _mock_resp(text="<html></html>")
+        done.url = "https://ebok.myorlen.pl/home?state=state-SECRET"
+        mock_session.post.side_effect = [
+            _mock_resp({"RedirectUrl": "https://oid.example.com/auth?state=state-SECRET"},
+                       text='{"RedirectUrl": "https://oid.example.com/auth?state=state-SECRET"}',
+                       status_code=200),
+            done,
+        ]
+        mock_session.get.side_effect = [_mock_resp(), page, _mock_resp({"Token": "tok-SECRET"})]
+        auth.login(allow_interactive=True)
+    assert "SECRET" not in caplog.text
+    assert auth.username not in caplog.text
+
+
+def test_failed_token_request_does_not_quote_the_reply(auth):
+    with patch.object(auth, "_session") as mock_session:
+        mock_session.get.return_value = _mock_resp(status_code=500, text="body-SECRET")
+        with pytest.raises(RuntimeError, match="status 500") as err:
+            auth._fetch_auth_token()
+    assert "SECRET" not in str(err.value)
+
+
+def test_failed_sms_login_does_not_log_the_page(auth, caplog):
+    caplog.set_level("DEBUG")
+    page = _mock_resp(text="<html>page-SECRET</html>")
+    page.url = "https://oid-ws.orlen.pl/login-actions/authenticate?session_code=code-SECRET"
+    pending = {
+        "username": auth.username,
+        "password": "p",
+        "device_id": "d",
+        "cookies": [],
+        "mfa_post_url": "https://oid-ws.orlen.pl/auth?session_code=code-SECRET",
+        "mfa_form_fields": {},
+        "mfa_field_name": "otp",
+    }
+    with (
+        patch("requests.Session.get", return_value=_mock_resp()),
+        patch("requests.Session.post", return_value=page),
+        pytest.raises(MfaFailedError),
+    ):
+        auth.complete_mfa(pending, "123456")
+    assert "OrlenID MFA failed" in caplog.text
+    assert "SECRET" not in caplog.text

@@ -24,7 +24,7 @@ async def test_meter_sensor_exposes_the_reading_for_its_meter(hass: HomeAssistan
         },
     )
 
-    assert PgnigSensor(coordinator, "M1", 1).state == 2
+    assert PgnigSensor(coordinator, "M1", 1).native_value == 2
 
 
 @pytest.mark.asyncio
@@ -39,7 +39,7 @@ async def test_next_payment_is_the_earliest_unpaid_invoice(hass: HomeAssistant):
 
     sensor = PgnigInvoiceSensor(coordinator, "12", 1)
 
-    assert sensor.state == 10.0
+    assert sensor.native_value == 10.0
     assert sensor.extra_state_attributes["next_payment_amount_to_pay"] == 1.0
 
 
@@ -49,7 +49,7 @@ async def test_price_is_gross_amount_per_cubic_metre(hass: HomeAssistant):
         hass, invoices=[make_invoice(id_pp="1", gross_amount=10.0, wear_m3=1.0)]
     )
 
-    assert PgnigCostTrackingSensor(coordinator, "12", 1).state == 10.0
+    assert PgnigCostTrackingSensor(coordinator, "12", 1).native_value == 10.0
 
 
 @pytest.mark.asyncio
@@ -62,7 +62,7 @@ async def test_price_comes_from_the_newest_invoice(hass: HomeAssistant):
         ],
     )
 
-    assert PgnigCostTrackingSensor(coordinator, "12", 1).state == 2.0
+    assert PgnigCostTrackingSensor(coordinator, "12", 1).native_value == 2.0
 
 
 @pytest.mark.asyncio
@@ -76,7 +76,7 @@ async def test_price_skips_invoices_without_consumption(hass: HomeAssistant):
         ],
     )
 
-    assert PgnigCostTrackingSensor(coordinator, "12", 1).state == 2.0
+    assert PgnigCostTrackingSensor(coordinator, "12", 1).native_value == 2.0
 
 
 @pytest.mark.asyncio
@@ -92,4 +92,4 @@ async def test_price_is_none_without_usable_figures(hass: HomeAssistant, invoice
         hass, invoices=[make_invoice(id_pp="1", **invoice_kwargs)]
     )
 
-    assert PgnigCostTrackingSensor(coordinator, "12", 1).state is None
+    assert PgnigCostTrackingSensor(coordinator, "12", 1).native_value is None
