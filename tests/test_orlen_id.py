@@ -5,6 +5,7 @@ import pytest
 import requests
 
 from custom_components.pgnig_gas_sensor.auth import AuthRegistry
+from custom_components.pgnig_gas_sensor.auth.orlen_id import _is_trusted_url
 from custom_components.pgnig_gas_sensor.auth.exceptions import (
     InvalidAuthError,
     MfaFailedError,
@@ -169,6 +170,54 @@ def test_login_refuses_untrusted_redirect_url(auth):
         assert mock_session.post.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "url", ["https://oid-ws.orlen.pl/auth?x=1", "https://ebok.myorlen.pl/home"]
+)
+def test_orlen_urls_are_trusted(url):
+    assert _is_trusted_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # requests reads a backslash as the end of the host, urlparse does not.
+        "https://evil.example\\@orlen.pl/auth",
+        "https://evil.example\\.orlen.pl/auth",
+        "https://orlen.pl@evil.example/auth",
+        "https://orlen.pl.evil.example/auth",
+        "https://evilorlen.pl/auth",
+        "http://oid-ws.orlen.pl/auth",
+        "https://[broken/auth",
+        "/auth",
+        "",
+    ],
+)
+def test_other_urls_are_not_trusted(url):
+    assert not _is_trusted_url(url)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "https://evil.example/auth",
+        "https://evil.example\\@orlen.pl/auth",
+        "http://oid-ws.orlen.pl/auth",
+    ],
+)
+def test_password_is_not_posted_to_an_untrusted_form(auth, action):
+    with patch.object(auth, "_session") as mock_session, patch.object(
+        auth, "_try_restore_session_token", return_value=None
+    ):
+        mock_session.post.return_value = _mock_resp(
+            {"RedirectUrl": "https://oid-ws.orlen.pl/auth"}, status_code=200
+        )
+        mock_session.get.return_value = _mock_resp(text=f'<form action="{action}">')
+        with pytest.raises(RuntimeError, match="not a trusted Orlen URL"):
+            auth.login(allow_interactive=True)
+    # Only init-login was called; the form with the password never was.
+    assert mock_session.post.call_count == 1
+
+
 def test_complete_mfa_refuses_untrusted_post_url():
     cls = AuthRegistry.get("orlen_id")
     auth = cls("oid_user@test.pl", "oid_pass")
@@ -280,8 +329,7 @@ def test_explicit_device_id_is_used():
 
 
 def test_session_data_dict_cookies_are_restored():
-    """Legacy dict-shaped sessions must survive: cookiejar_from_dict returns a
-    new jar, so ignoring its return value silently dropped these cookies."""
+    """Sessions stored as a plain name-to-value mapping are accepted too."""
     cls = AuthRegistry.get("orlen_id")
     auth = cls(
         "oid_user@test.pl",

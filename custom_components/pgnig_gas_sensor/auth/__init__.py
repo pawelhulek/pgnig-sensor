@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import secrets
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import requests
+
+from ..const import CONF_DEVICE_ID, CONF_ORLEN_SESSION
 
 
 @dataclass
@@ -89,6 +92,15 @@ def new_device_id() -> str:
     session, not from deriving it from account data.
     """
     return secrets.token_hex(16)
+
+
+def stored_device_id(entry_data: Mapping[str, Any]) -> str | None:
+    """The device token a config entry already has, if any.
+
+    The one in the session wins: it is the device Orlen has seen and trusted.
+    """
+    session = entry_data.get(CONF_ORLEN_SESSION) or {}
+    return session.get("device_id") or entry_data.get(CONF_DEVICE_ID)
 
 
 from .api_login import ApiLoginAuth  # noqa: E402

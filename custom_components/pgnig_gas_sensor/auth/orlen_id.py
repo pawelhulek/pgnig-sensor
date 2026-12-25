@@ -5,9 +5,11 @@ import logging
 import re
 from html import unescape
 from typing import Any
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin
 
 import requests
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from . import AuthMethod, AuthMethodInfo, AuthRegistry, new_device_id
 from .exceptions import (
@@ -59,10 +61,19 @@ _TRUSTED_HOST_SUFFIXES = ("orlen.pl", "myorlen.pl")
 
 
 def _is_trusted_url(url: str) -> bool:
+    """Whether a URL leads to Orlen over an encrypted connection.
+
+    Parsed with urllib3 because that is what requests connects with. urlparse
+    reads some URLs differently: it takes `https://evil.example\\@orlen.pl` for
+    orlen.pl, while the request goes to evil.example.
+    """
     try:
-        host = (urlparse(url).hostname or "").lower()
-    except ValueError:
+        parsed = parse_url(url)
+    except LocationParseError:
         return False
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.host or "").lower()
     return any(
         host == suffix or host.endswith("." + suffix)
         for suffix in _TRUSTED_HOST_SUFFIXES
@@ -244,9 +255,8 @@ class OrlenIDAuth(AuthMethod):
                 self._device_id = stored_device_id
             cookies = session_data.get("cookies", [])
             if isinstance(cookies, dict):
-                # Legacy dict shape carries no domain/path per cookie; treat it
-                # like the empty-domain list fallback instead of silently
-                # dropping it (cookiejar_from_dict returns a new jar).
+                # The dict shape carries no domain or path per cookie; treat it
+                # like the empty-domain fallback of the list shape.
                 cookies = [
                     {"name": name, "value": value, "domain": "", "path": "/"}
                     for name, value in cookies.items()
