@@ -1,6 +1,7 @@
 """Init for PGNIG Gas Sensor."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from datetime import timedelta
@@ -115,25 +116,7 @@ async def async_setup_entry(hass, config_entry):
 
     await hass.config_entries.async_forward_entry_setups(config_entry, ["sensor", "button"])
 
-    async def handle_refresh(call):
-        """Poll now instead of waiting for the next scheduled update.
-
-        The coordinator pushes the result to every entity, so there is no need
-        to walk the entity registry and update each one in turn.
-        """
-        _LOGGER.debug("Refresh service called for config entry %s", config_entry.entry_id)
-        runtime = hass.data[DOMAIN].get(config_entry.entry_id)
-        if runtime is None:
-            return
-        await runtime.coordinator.async_refresh()
-        _LOGGER.debug("Refresh complete for config entry %s", config_entry.entry_id)
-
-    hass.services.async_register(
-        DOMAIN, SERVICE_REFRESH, handle_refresh,
-        schema=vol.Schema({})
-    )
-    _LOGGER.debug("Registered service %s.%s", DOMAIN, SERVICE_REFRESH)
-
+    _async_register_refresh(hass)
     _async_register_add_reading(hass)
 
     if auth_method == AUTH_METHOD_ORLEN_ID:
@@ -267,6 +250,34 @@ def _check_reading_is_plausible(
             "invoice. If the value is correct, repeat the call with "
             "confirm_large_increase: true."
         )
+
+
+@callback
+def _async_register_refresh(hass: HomeAssistant) -> None:
+    """Register the refresh service once for the whole domain.
+
+    Registering it per account left only the last account's handler in place, so
+    the others were never refreshed.
+    """
+    if hass.services.has_service(DOMAIN, SERVICE_REFRESH):
+        return
+
+    async def handle_refresh(call: ServiceCall) -> None:
+        """Poll every account now instead of waiting for the next update.
+
+        The coordinator pushes the result to every entity, so there is no need
+        to walk the entity registry and update each one in turn.
+        """
+        runtimes = tuple(hass.data.get(DOMAIN, {}).values())
+        _LOGGER.debug("Refresh service called for %d account(s)", len(runtimes))
+        await asyncio.gather(
+            *(runtime.coordinator.async_refresh() for runtime in runtimes)
+        )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_REFRESH, handle_refresh, schema=vol.Schema({})
+    )
+    _LOGGER.debug("Registered service %s.%s", DOMAIN, SERVICE_REFRESH)
 
 
 @callback
@@ -405,11 +416,12 @@ async def _async_refresh_orlen_session(hass: HomeAssistant, config_entry) -> Non
 
 
 async def async_unload_entry(hass, config_entry):
-    if hass.services.has_service(DOMAIN, SERVICE_REFRESH):
-        hass.services.async_remove(DOMAIN, SERVICE_REFRESH)
     hass.data[DOMAIN].pop(config_entry.entry_id, None)
-    if not hass.data[DOMAIN] and hass.services.has_service(DOMAIN, SERVICE_ADD_READING):
-        hass.services.async_remove(DOMAIN, SERVICE_ADD_READING)
+    if not hass.data[DOMAIN]:
+        # The services act on every account, so they go with the last one.
+        for service in (SERVICE_REFRESH, SERVICE_ADD_READING):
+            if hass.services.has_service(DOMAIN, service):
+                hass.services.async_remove(DOMAIN, service)
     unload_ok = True
     for platform in ("sensor", "button"):
         if not await hass.config_entries.async_forward_entry_unload(

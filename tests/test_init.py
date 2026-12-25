@@ -37,7 +37,14 @@ from custom_components.pgnig_gas_sensor.const import (
 )
 from custom_components.pgnig_gas_sensor.runtime import PgnigRuntimeData
 
-from .builders import build_stub_coordinator
+from .builders import (
+    build_meter_list,
+    build_stub_coordinator,
+    make_invoice,
+    make_invoices_response,
+    make_reading,
+    make_readings_response,
+)
 
 AUTH_ERRORS = [
     SessionExpiredError("session expired"),
@@ -328,7 +335,102 @@ async def test_refresh_service_is_removed_on_unload(hass: HomeAssistant, mock_ap
     assert not hass.services.has_service(DOMAIN, "refresh")
 
 
+# --- several accounts --------------------------------------------------
+
+
+def _api_for(meter: str) -> MagicMock:
+    api = MagicMock()
+    api.meterList.return_value = build_meter_list(meter)
+    api.readingForMeter.return_value = make_readings_response([make_reading()])
+    api.invoices.return_value = make_invoices_response([make_invoice()])
+    return api
+
+
+async def setup_two_accounts(hass: HomeAssistant):
+    """Load two accounts through Home Assistant, each with its own meter."""
+    apis = {"first": _api_for("METER1"), "second": _api_for("METER2")}
+    entries = {}
+    with patch(
+        "custom_components.pgnig_gas_sensor.PgnigApi",
+        side_effect=lambda username, *args, **kwargs: apis[username],
+    ):
+        for username in apis:
+            entries[username] = MockConfigEntry(
+                domain=DOMAIN,
+                data={
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: "p",
+                    CONF_AUTH_METHOD: DEFAULT_AUTH_METHOD,
+                },
+            )
+            entries[username].add_to_hass(hass)
+        await hass.config_entries.async_setup(entries["first"].entry_id)
+        await hass.async_block_till_done()
+    assert all(entry.state is ConfigEntryState.LOADED for entry in entries.values())
+    return apis, entries
+
+
+async def test_refresh_polls_every_account(hass: HomeAssistant):
+    apis, _ = await setup_two_accounts(hass)
+    for api in apis.values():
+        api.invoices.reset_mock()
+
+    await hass.services.async_call(DOMAIN, SERVICE_REFRESH, {}, blocking=True)
+    await hass.async_block_till_done()
+
+    assert {name: api.invoices.call_count for name, api in apis.items()} == {
+        "first": 1,
+        "second": 1,
+    }
+
+
+@pytest.mark.parametrize(("removed", "kept"), [("first", "second"), ("second", "first")])
+async def test_unloading_one_account_leaves_the_other_working(
+    hass: HomeAssistant, removed, kept
+):
+    apis, entries = await setup_two_accounts(hass)
+    assert await hass.config_entries.async_unload(entries[removed].entry_id)
+    await hass.async_block_till_done()
+    for api in apis.values():
+        api.invoices.reset_mock()
+
+    await hass.services.async_call(DOMAIN, SERVICE_REFRESH, {}, blocking=True)
+    await hass.async_block_till_done()
+
+    assert apis[kept].invoices.call_count == 1
+    apis[removed].invoices.assert_not_called()
+
+
 # --- end to end -------------------------------------------------------
+
+
+async def test_rejected_ebok_password_asks_for_new_credentials(hass: HomeAssistant):
+    """A changed password must reach the user instead of retrying forever."""
+    entry = add_entry(hass, auth_method=DEFAULT_AUTH_METHOD)
+    rejected = MagicMock(status_code=401, ok=False, text="")
+    with (
+        patch("requests.Session.get", return_value=MagicMock(status_code=200)),
+        patch("requests.Session.post", return_value=rejected),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert reauth_sources(hass) == ["reauth"]
+
+
+async def test_sensor_types_are_valid_for_home_assistant(
+    hass: HomeAssistant, mock_api, caplog
+):
+    """Home Assistant only checks this when the integration uses native_value."""
+    entry = add_entry(hass, auth_method=DEFAULT_AUTH_METHOD)
+    with patch("custom_components.pgnig_gas_sensor.PgnigApi", return_value=mock_api):
+        assert await hass.config_entries.async_setup(entry.entry_id) is True
+        await hass.async_block_till_done()
+
+    assert "is impossible considering device class" not in caplog.text
+    assert hass.states.get("sensor.orlen_gas_meter_id_meter1_unpaid_invoices").state == "50.0"
+    assert hass.states.get("sensor.orlen_gas_meter_id_meter1_unit_cost").state == "2.0"
 
 
 async def test_existing_long_entity_id_is_preserved(

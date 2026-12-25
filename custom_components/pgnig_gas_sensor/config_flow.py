@@ -25,6 +25,11 @@ from .PgnigApi import PgnigApi
 _LOGGER = logging.getLogger(__name__)
 
 
+def _account_key(username: str) -> str:
+    """What makes two logins the same Orlen account, however they were typed."""
+    return username.strip().casefold()
+
+
 class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._pending_mfa: dict[str, Any] | None = None
@@ -33,6 +38,36 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_import(self, import_config):
         return self.async_abort(reason="one_instance_at_a_time_please")
+
+    def _account_in_use(self, username: str, current_username: str = "") -> bool:
+        """Whether moving to this account would duplicate an existing entry.
+
+        Two entries for one account would create the same entities twice. The
+        login method is ignored on purpose: both lead to the same meters.
+        Keeping the current account is always fine, so that an install that
+        already has a duplicate can still log in again.
+        """
+        account = _account_key(username)
+        if account == _account_key(current_username):
+            return False
+        return any(
+            _account_key(entry.data.get(CONF_USERNAME, "")) == account
+            for entry in self._async_current_entries(include_ignore=False)
+        )
+
+    def _reauth_schema(
+        self, methods: list, auth_method: str, username: str
+    ) -> vol.Schema:
+        """Credentials form with the known login filled in and password optional."""
+        return vol.Schema(
+            {
+                vol.Required(CONF_AUTH_METHOD, default=auth_method): vol.In(
+                    {method.id: method.name for method in methods}
+                ),
+                vol.Required(CONF_USERNAME, default=username): cv.string,
+                vol.Optional(CONF_PASSWORD): cv.string,
+            }
+        )
 
     def _credentials_schema(
         self,
@@ -219,9 +254,15 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             if config_entry:
                 current_method = config_entry.data.get(CONF_AUTH_METHOD, auth_method)
 
-        step_id = "reauth" if mode == "reauth" else "reconfigure"
+        if mode == "reauth":
+            return self.async_show_form(
+                step_id="reauth_confirm",
+                data_schema=self._reauth_schema(methods, current_method, username),
+                errors=errors,
+                description_placeholders=description_placeholders,
+            )
         return self.async_show_form(
-            step_id=step_id,
+            step_id="reconfigure",
             data_schema=self._credentials_schema(methods, current_method),
             errors=errors,
             description_placeholders=description_placeholders,
@@ -262,8 +303,10 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             auth_method = user_input.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD)
-            username = user_input[CONF_USERNAME]
+            username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
+            if self._account_in_use(username):
+                return self.async_abort(reason="already_configured")
             try:
                 await self._perform_login(username, password, auth_method)
                 data = self._with_orlen_session(
@@ -298,7 +341,17 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=description_placeholders,
         )
 
-    async def async_step_reauth(self, user_input: Optional[dict[str, Any]] = None):
+    async def async_step_reauth(self, entry_data: Mapping[str, Any] | None = None):
+        """Entry point Home Assistant calls on its own, without the user.
+
+        It passes the stored entry data, which must not be mistaken for a filled
+        in form: logging in here sends an SMS code before anyone is looking.
+        """
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: Optional[dict[str, Any]] = None
+    ):
         errors: dict[str, str] = {}
         description_placeholders = {"error_info": ""}
         methods = AuthRegistry.list()
@@ -307,13 +360,32 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
             self.hass.config_entries.async_get_entry(entry_id) if entry_id else None
         )
 
-        if user_input is not None and config_entry:
-            auth_method = user_input.get(
-                CONF_AUTH_METHOD,
-                config_entry.data.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD),
+        if config_entry is None:
+            return self.async_abort(reason="no_config_entry")
+
+        current_method = config_entry.data.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD)
+        current_username = config_entry.data.get(CONF_USERNAME, "")
+
+        if user_input is not None:
+            auth_method = user_input.get(CONF_AUTH_METHOD, current_method)
+            username = user_input[CONF_USERNAME].strip()
+            password = user_input.get(CONF_PASSWORD)
+            if self._account_in_use(username, current_username):
+                return self.async_abort(reason="already_configured")
+
+            same_login = (
+                auth_method == current_method
+                and _account_key(username) == _account_key(current_username)
             )
-            username = user_input[CONF_USERNAME]
-            password = user_input[CONF_PASSWORD]
+            if not password and not same_login:
+                return self.async_show_form(
+                    step_id="reauth_confirm",
+                    data_schema=self._reauth_schema(methods, auth_method, username),
+                    errors={CONF_PASSWORD: "password_required"},
+                    description_placeholders=description_placeholders,
+                )
+            # An expired session says nothing against the saved password.
+            password = password or config_entry.data[CONF_PASSWORD]
             try:
                 await self._perform_login(
                     username, password, auth_method,
@@ -348,14 +420,9 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors = {"base": result[0]}
                 description_placeholders = {"error_info": result[1]}
 
-        current_method = (
-            config_entry.data.get(CONF_AUTH_METHOD, DEFAULT_AUTH_METHOD)
-            if config_entry
-            else DEFAULT_AUTH_METHOD
-        )
         return self.async_show_form(
-            step_id="reauth",
-            data_schema=self._credentials_schema(methods, current_method),
+            step_id="reauth_confirm",
+            data_schema=self._reauth_schema(methods, current_method, current_username),
             errors=errors,
             description_placeholders=description_placeholders,
         )
@@ -376,8 +443,10 @@ class PGNIGGasConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             auth_method = user_input.get(CONF_AUTH_METHOD, current_method)
-            username = user_input[CONF_USERNAME]
+            username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
+            if self._account_in_use(username, config_entry.data.get(CONF_USERNAME, "")):
+                return self.async_abort(reason="already_configured")
             try:
                 await self._perform_login(
                     username, password, auth_method,

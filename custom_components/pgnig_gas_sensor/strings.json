@@ -26,13 +26,13 @@
           "password": "Password"
         }
       },
-      "reauth": {
-        "title": "Update credentials for Orlen EBOK",
-        "description": "Your login credentials are invalid. Please update them. \n\n\n\n {error_info}",
+      "reauth_confirm": {
+        "title": "Log in to Orlen EBOK again",
+        "description": "Orlen ended the session or rejected the saved login. Continue to log in again; OrlenID may then send an SMS code.\n\nLeave the password empty to use the saved one.\n\n {error_info}",
         "data": {
           "auth_method": "Login method",
           "username": "Username",
-          "password": "Password"
+          "password": "Password (empty = saved password)"
         }
       },
       "reconfigure": {
@@ -48,13 +48,15 @@
     "error": {
       "verify_connection_failed": "Login failed!",
       "mfa_failed": "Invalid or expired MFA code",
-      "mfa_session_expired": "MFA session expired — log in again with password, then enter the latest SMS code"
+      "mfa_session_expired": "MFA session expired — log in again with password, then enter the latest SMS code",
+      "password_required": "Enter the password for this login"
     },
     "abort": {
       "reauth_successful": "Credentials updated successfully",
       "reconfigure_successful": "Configuration updated successfully",
       "no_config_entry": "No configuration entry found",
-      "one_instance_at_a_time_please": "Only one instance is allowed"
+      "one_instance_at_a_time_please": "Only one instance is allowed",
+      "already_configured": "This Orlen account is already configured"
     }
   },
   "entity": {
